@@ -41,12 +41,12 @@ function resolveAsset(rel) {
   return null;
 }
 
-const UNDER = /^([-=^~"'`#*+.:])\1{2,}\s*$/;
+const UNDER = /^(?:([-=^~])\1+|(["'`#*+.:])\2{2,})\s*$/; // two dashes suffice under a two-letter title ("If")
 const indentOf = (l) => l.match(/^(\s*)/)[1].length;
 const slugRoute = (p) => p.replace(/\.rst$/, '').replace(/_/g, '-'); // RST path → route
 export const varName = (p) => p.split('/').pop().replace(/\.mo$/, '').replace(/[^A-Za-z0-9]/g, '_').replace(/^(\d)/, '_$1');
 
-// Scan a single RST for its labels → { anchor, isHeading, title } and page title.
+// Scan a single RST for its explicit labels and page title.
 export function scanLabels(text) {
   const lines = text.replace(/\r\n/g, '\n').split('\n');
   const labels = [];
@@ -59,12 +59,29 @@ export function scanLabels(text) {
       if (pageTitle === null) pageTitle = title;
       for (const l of pending) labels.push({ label: l, anchor: l, title });
       pending = [];
-    } else if (lines[i].trim() && pending.length && !lines[i].startsWith('..')) {
-      for (const l of pending) labels.push({ label: l, anchor: l, title: null });
+    } else if (pending.length && lines[i].trim()) {
+      const topic = lines[i].match(/^\.\. topic::\s*(.+)$/);
+      for (const l of pending) labels.push({ label: l, anchor: l, title: topic?.[1] || null });
       pending = [];
     }
   }
+  for (const l of pending) labels.push({ label: l, anchor: l, title: null });
   return { pageTitle, labels };
+}
+
+export function scanBookLabels(files, routeOf) {
+  const labels = new Map();
+  const titleByRoute = new Map();
+  for (const file of files) {
+    const route = routeOf(file);
+    const { pageTitle, labels: pageLabels } = scanLabels(fs.readFileSync(file, 'utf8'));
+    if (pageTitle) titleByRoute.set(route, pageTitle);
+    for (const { label, anchor, title } of pageLabels) {
+      const key = label.toLowerCase();
+      if (!labels.has(key)) labels.set(key, { route, anchor, title: title || pageTitle });
+    }
+  }
+  return { labels, titleByRoute };
 }
 
 // Known block directives — anything else with a single colon and no body is
@@ -81,7 +98,7 @@ export function convertRst(text, { route = '', desc = '', labels = new Map() } =
   const up = '../'.repeat(depth);
 
   const ref = (label, textOverride) => {
-    const hit = labels.get(label);
+    const hit = labels.get(label.toLowerCase());
     if (!hit) return textOverride ? `[${textOverride}](#${label})` : `[](#${label})`;
     const samePage = hit.route === route;
     const target = samePage ? `#${hit.anchor}` : `/${hit.route}/#${hit.anchor}`;
@@ -136,7 +153,7 @@ export function convertRst(text, { route = '', desc = '', labels = new Map() } =
     const raw = [arg, ...body].filter(Boolean);
     for (let entry of raw) {
       entry = entry.replace(/^(single|pair|triple|see|seealso|module|keyword)\s*:\s*/i, '');
-      for (const term of entry.split(/[;,]/).map((t) => t.trim()).filter(Boolean)) {
+      for (const term of entry.split(/[;,]/).map((t) => t.replace(/^\s*!\s*/, '').trim()).filter(Boolean)) {
         indexEntries.push({ term, route, anchor: currentAnchor });
       }
     }
@@ -146,6 +163,12 @@ export function convertRst(text, { route = '', desc = '', labels = new Map() } =
   function emit(src, sink) {
     let para = [];
     const flush = () => { if (!para.length) return; const t = para.join('\n').trim(); if (t) sink.push(inline(t)); para = []; };
+    const emitAnchors = () => {
+      if (!pendingLabels.length) return;
+      currentAnchor = pendingLabels[0];
+      for (const id of pendingLabels) sink.push(`<span id="${id}"></span>`);
+      pendingLabels = [];
+    };
 
     for (let i = 0; i < src.length; i++) {
       const line = src[i];
@@ -156,23 +179,28 @@ export function convertRst(text, { route = '', desc = '', labels = new Map() } =
       if (line.trim() && i + 1 < src.length && UNDER.test(src[i + 1]) && !line.startsWith('..')) {
         flush();
         const lvl = headingLevel(src[i + 1].trim()[0]);
-        const anchor = pendingLabels.length ? pendingLabels[0] : null;
-        if (anchor) currentAnchor = anchor;
-        const anchorTag = anchor ? ` {/* #${anchor} */}` : '';
-        pendingLabels = [];
-        if (lvl === 0 && title === null) title = line.trim();
-        else sink.push(`${'#'.repeat(Math.max(2, lvl + 1))} ${inline(line.trim())}${anchorTag}`);
+        if (lvl === 0 && title === null) {
+          title = line.trim();
+          emitAnchors();
+        } else {
+          const anchor = pendingLabels.shift();
+          emitAnchors();
+          if (anchor) currentAnchor = anchor;
+          const anchorTag = anchor ? ` {/* #${anchor} */}` : '';
+          sink.push(`${'#'.repeat(Math.max(2, lvl + 1))} ${inline(line.trim())}${anchorTag}`);
+        }
         i++; continue;
       }
 
       m = line.match(/^\.\.\s+([a-z][a-z0-9_-]*)::?(.*)$/);
       if (m) {
         flush();
+        emitAnchors();
         const name = m[1], arg = m[2].trim(), base = indentOf(line);
         const singleColon = /^\.\.\s+[a-z][a-z0-9_-]*:(?!:)/.test(line);
 
-        if (name === 'index') { const c = collectIndented(src, i + 1, base); i = c.next - 1; addIndex(arg, c.body); pendingLabels = []; continue; }
-        if (['toctree', 'todo', 'todolist'].includes(name)) { const c = collectIndented(src, i + 1, base); i = c.next - 1; pendingLabels = []; continue; }
+        if (name === 'index') { const c = collectIndented(src, i + 1, base); i = c.next - 1; addIndex(arg, c.body); continue; }
+        if (['toctree', 'todo', 'todolist'].includes(name)) { const c = collectIndented(src, i + 1, base); i = c.next - 1; continue; }
         if (name === 'ifconfig' || name === 'raw') { const c = collectIndented(src, i + 1, base); i = c.next - 1; continue; }
         if (name === 'only') {
           const c = collectIndented(src, i + 1, base); i = c.next - 1;
@@ -225,8 +253,21 @@ export function convertRst(text, { route = '', desc = '', labels = new Map() } =
         }
         if (name === 'figure' || name === 'image') {
           const c = collectIndented(src, i + 1, base); i = c.next - 1;
-          const capLines = c.body.filter((b) => b.trim() && !b.match(/^:[\w-]+:/));
-          const cap = inline(capLines.join(' ').trim());
+          const options = new Map();
+          let pos = 0;
+          while (pos < c.body.length) {
+            const option = c.body[pos].match(/^:([\w-]+):\s*(.*)$/);
+            if (!option) break;
+            const parts = [option[2]];
+            while (/^\s+\S/.test(c.body[++pos] || '')) parts.push(c.body[pos].trim());
+            options.set(option[1], parts.join(' ').trim());
+          }
+          const caption = name === 'figure'
+            ? c.body.slice(pos).join('\n').trim().split(/\n\s*\n/, 1)[0].replace(/\s+/g, ' ')
+            : '';
+          const cap = inline(caption).replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+            .replace(/(`+|\*\*?)(\S(?:.*?\S)?)\1/g, '$2');
+          const alt = (options.get('alt') ?? cap).replace(/[\\\[\]`*]/g, '\\$&');
           // Sphinx lets `.. figure:: path/Name.*` stand for whichever extension
           // exists, and picks per builder. Emitting the `.*` verbatim is what
           // left 76 distinct images 404ing across the book. Resolve it here,
@@ -239,7 +280,7 @@ export function convertRst(text, { route = '', desc = '', labels = new Map() } =
           if (!resolved) { warnings.push(`missing image: ${arg}`); continue; }
           const bn = resolved.split('/').pop();
           assets.push({ src: resolved, dest: bn });  // repo: text/source/...
-          sink.push(`![${cap}](/figures/${bn})`); continue;
+          sink.push(`![${alt}](/figures/${bn})`); continue;
         }
         // Unknown directive: a stray single-colon marker with no body is a typo'd
         // label/comment (e.g. `.. cooling-if-expr:`) — drop it quietly. Otherwise warn.
@@ -250,9 +291,11 @@ export function convertRst(text, { route = '', desc = '', labels = new Map() } =
 
       if (/^\.\.\s/.test(line) && !line.match(/^\.\.\s+_/)) continue; // RST comment
       if (line.trim() === '') { flush(); continue; }
+      emitAnchors();
       para.push(line);
     }
     flush();
+    emitAnchors();
   }
 
   emit(lines, out);

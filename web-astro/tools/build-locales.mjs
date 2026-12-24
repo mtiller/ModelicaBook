@@ -8,7 +8,8 @@
 // Run after the English tree exists (npm run convert). Usage: node tools/build-locales.mjs
 import fs from 'node:fs';
 import path from 'node:path';
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
+import { scanBookLabels } from './rst2mdx.mjs';
 
 const LANGS = ['ar', 'cn', 'de', 'es', 'fr', 'it', 'kr', 'pt_BR'];
 const SRC = '../text/source';
@@ -19,6 +20,8 @@ const rel = (f) => f.slice(SRC.length + 1);
 const routeOf = (f) => rel(f).replace(/\.rst$/, '').replace(/_/g, '-');
 const catalogOf = (f) => rel(f).replace(/\.rst$/, '');   // keeps underscores (matches locale tree)
 const all = execSync(`find ${SRC} -name '*.rst'`, { encoding: 'utf8' }).trim().split('\n').filter(Boolean).sort();
+const { labels } = scanBookLabels(all, routeOf);
+const labelIndex = JSON.stringify([...labels]);
 
 // Count REAL translated units (skip the header entry whose msgid is ""), so
 // near-empty catalogs (de/fr/it/pt_BR) don't spawn all-English duplicate pages —
@@ -53,7 +56,14 @@ for (const lang of LANGS) {
     fs.mkdirSync(path.dirname(out), { recursive: true });
     try {
       execSync(`node i18n/migrate-gettext.mjs ${JSON.stringify(po)} --out ${JSON.stringify(mpo)}`, { stdio: 'ignore' });
-      execSync(`node i18n/apply-translation.mjs ${JSON.stringify(eng)} ${JSON.stringify(mpo)} ${JSON.stringify(out)}`, { stdio: 'ignore' });
+      execFileSync(process.execPath, ['i18n/apply-translation.mjs', eng, mpo, out, route, labelIndex], { stdio: 'ignore' });
+      // Astro's default ID lowercases the path, but Starlight matches locale
+      // prefixes case-sensitively. An explicit slug preserves the public URL.
+      if (lang !== lang.toLowerCase()) {
+        const slug = path.posix.join(lang, route).replace(/\/index$/, '');
+        const mdx = fs.readFileSync(out, 'utf8');
+        fs.writeFileSync(out, mdx.replace(/^---\n/, `---\nslug: ${slug}\n`));
+      }
       made++;
     } catch (e) { skipped++; }
   }

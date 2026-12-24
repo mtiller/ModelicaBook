@@ -87,7 +87,7 @@ function parameters(fig, spec) {
     if (p.min !== undefined && value < Number(p.min)) {
       throw new Error(`${p.key} cannot be below ${p.min}${p.unit ? ' ' + p.unit : ''}`);
     }
-    out.push({ vr: Number(p.valueReference), value });
+    out.push({ key: p.key, vr: Number(p.valueReference), value });
   }
   return out;
 }
@@ -104,25 +104,43 @@ function canonical(name, aliases) {
   return n;
 }
 
-function draw(canvas, spec, result, info) {
+// Matplotlib's style letters, which is what the contracts carry. Several figures
+// plot curves that coincide, and only the style tells them apart.
+const DASHES = { '-': [], '--': [7, 4], '-.': [9, 4, 2, 4], ':': [2, 4], '.': [0, 7] };
+function stroke(g, i, style) {
+  const dots = style === '.';
+  g.strokeStyle = PALETTE[i % PALETTE.length];
+  g.lineWidth = dots ? 3.5 : 1.75;
+  g.lineCap = dots ? 'round' : 'butt';
+  g.setLineDash(DASHES[style] || []);
+}
+
+// Returns the names of any series the run did not provide. `constants` holds the
+// parameter values this run used: a parameter is not a recorded column, but some
+// figures plot one as a reference line.
+function draw(canvas, spec, result, info, constants) {
   const stride = result.stride;
   const aliases = (info && info.aliases) || {};
-  const wanted = (spec.vars || []).map((v) => {
+  const all = (spec.vars || []).map((v) => {
     let index = result.columns.findIndex((c) => c.name === v.name);
     if (index < 0) {
       const c = canonical(v.name, aliases);
       if (c !== v.name) index = result.columns.findIndex((col) => col.name === c);
     }
-    return { ...v, index };
-  }).filter((v) => v.index >= 0);
+    return { ...v, index, constant: index < 0 ? constants.get(v.name) : undefined };
+  });
+  const missing = all.filter((v) => v.index < 0 && v.constant === undefined).map((v) => v.legend || v.name);
+  const wanted = all.filter((v) => v.index >= 0 || v.constant !== undefined);
   if (!wanted.length) throw new Error('the result has none of the variables this figure plots');
 
   const time = new Float64Array(result.rows);
   for (let r = 0; r < result.rows; r++) time[r] = result.values[r * stride];
   const series = wanted.map((v) => {
     const y = new Float64Array(result.rows);
-    for (let r = 0; r < result.rows; r++) y[r] = result.values[r * stride + v.index + 1] * (v.scale ?? 1);
-    return { legend: v.legend || v.name, y };
+    for (let r = 0; r < result.rows; r++) {
+      y[r] = (v.index >= 0 ? result.values[r * stride + v.index + 1] : v.constant) * (v.scale ?? 1);
+    }
+    return { legend: v.legend || v.name, style: v.style, y };
   });
 
   // Take exactly the box the static plot occupies, so swapping one for the
@@ -142,7 +160,7 @@ function draw(canvas, spec, result, info) {
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, W, H);
 
-  const pad = { l: 52, r: 12, t: 10, b: 28 };
+  const pad = { l: 52, r: 12, t: 10, b: 42 };
   const x0 = time[0], x1 = time[time.length - 1];
   let y0 = Infinity, y1 = -Infinity;
   for (const s of series) for (const v of s.y) { if (v < y0) y0 = v; if (v > y1) y1 = v; }
@@ -159,10 +177,11 @@ function draw(canvas, spec, result, info) {
   for (const v of [y0, (y0 + y1) / 2, y1]) g.fillText(v.toPrecision(3), pad.l - 6, py(v));
   g.textAlign = 'center'; g.textBaseline = 'top';
   for (const t of [x0, (x0 + x1) / 2, x1]) g.fillText(String(+t.toPrecision(4)), px(t), H - pad.b + 6);
+  g.fillText('Time [s]', (pad.l + W - pad.r) / 2, H - pad.b + 22);
   g.globalAlpha = 1;
 
   series.forEach((s, i) => {
-    g.strokeStyle = PALETTE[i % PALETTE.length]; g.lineWidth = 1.75;
+    stroke(g, i, s.style);
     g.beginPath();
     for (let r = 0; r < result.rows; r++) {
       const X = px(time[r]), Y = py(s.y[r]);
@@ -171,17 +190,35 @@ function draw(canvas, spec, result, info) {
     g.stroke();
   });
 
-  // Legend, top-left inside the axes.
+  // Legend, in whichever corner inside the axes covers the least of the curves.
   g.font = '11px system-ui, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'middle';
+  const lw = 38 + Math.max(...series.map((s) => g.measureText(s.legend).width));
+  const lh = 6 + series.length * 14;
+  const left0 = pad.l + 6, right0 = Math.max(left0, W - pad.r - lw - 4);
+  const top0 = pad.t + 2, bottom0 = Math.max(top0, H - pad.b - lh - 4);
+  let corner = null;
+  for (const [x, y] of [[left0, top0], [right0, top0], [right0, bottom0], [left0, bottom0]]) {
+    let hits = 0;
+    for (const s of series) {
+      for (let r = 0; r < result.rows; r++) {
+        const X = px(time[r]), Y = py(s.y[r]);
+        if (X >= x && X <= x + lw && Y >= y && Y <= y + lh) hits++;
+      }
+    }
+    if (!corner || hits < corner.hits) corner = { x, y, hits };
+  }
   series.forEach((s, i) => {
-    const y = pad.t + 10 + i * 14;
-    g.strokeStyle = PALETTE[i % PALETTE.length]; g.lineWidth = 2;
-    g.beginPath(); g.moveTo(pad.l + 8, y); g.lineTo(pad.l + 26, y); g.stroke();
-    g.fillStyle = ink; g.fillText(s.legend, pad.l + 32, y);
+    const y = corner.y + 10 + i * 14;
+    stroke(g, i, s.style);
+    g.beginPath(); g.moveTo(corner.x + 2, y); g.lineTo(corner.x + 26, y); g.stroke();
+    g.fillStyle = ink; g.fillText(s.legend, corner.x + 32, y);
   });
+  g.setLineDash([]);
+  return missing;
 }
 
 export async function simulate(fig, onStatus) {
+  fig.dataset.ran = '1';   // from here on the status line belongs to the run
   const spec = JSON.parse(fig.dataset.case);
   // The artifacts are per simulated case, and several plots can share one:
   // Hyst and Hyst_Q are two views of the same run. `res` is the case; the
@@ -195,6 +232,7 @@ export async function simulate(fig, onStatus) {
   // figure the book prints. `stepSize` is the output interval, not the solver's.
   const stopTime = spec.stopTime ?? info.defaultExperiment?.stopTime ?? 1;
   const intervals = spec.ncp || 500;
+  const used = parameters(fig, spec);
   const result = await session.run({
     interface: info.modelExchange ? 'me' : 'cs',
     solver: 'dassl',
@@ -202,12 +240,14 @@ export async function simulate(fig, onStatus) {
     stopTime,
     stepSize: stopTime / intervals,
     tolerance: spec.tol ?? 1e-6,
-    parameters: parameters(fig, spec),
+    parameters: used.map(({ vr, value }) => ({ vr, value })),
   });
 
   const canvas = fig.querySelector('.mbe-figure__canvas');
   await staticReady(fig);
-  draw(canvas, spec, result, info);
+  const constants = new Map((spec.params || []).filter((p) => Number.isFinite(Number(p.default))).map((p) => [p.key, Number(p.default)]));
+  for (const p of used) constants.set(p.key, p.value);
+  const missing = draw(canvas, spec, result, info, constants);
   canvas.hidden = false;
   const img = fig.querySelector('.mbe-figure__static');
   // Keep the image in the layout rather than removing it: `visibility` holds the
@@ -216,7 +256,8 @@ export async function simulate(fig, onStatus) {
   fig.dataset.state = 'live';
 
   const load = Math.round(tLoaded - t0), run = Math.round(performance.now() - tLoaded);
-  onStatus(`${result.rows} points in ${run} ms${load > 20 ? ` (first load ${load} ms)` : ''}`);
+  onStatus(`${result.rows} points in ${run} ms${load > 20 ? ` (first load ${load} ms)` : ''}`
+    + (missing.length ? ` — not available: ${missing.join(', ')}` : ''));
 }
 
 // Load and warm a figure's model before the reader asks for it.
@@ -236,7 +277,8 @@ export async function prepare(fig, onStatus = () => {}) {
     const { session, info } = await open(fig, res, () => {});
     await session.warm(info.modelExchange ? 'me' : 'cs');
     fig.dataset.prepared = 'ready';
-    onStatus('Ready — press Run');
+    // A reader may have pressed Run while this was still loading.
+    if (!fig.dataset.ran) onStatus('Ready — press Run');
   } catch (e) {
     // A figure that cannot be prepared is not broken: it still has its plot, and
     // Run will try again and report properly.

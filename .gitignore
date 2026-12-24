@@ -30,6 +30,10 @@ text/results/wasm/
 text/build-arch
 build-arch
 .DS_Store
+# Real credentials: never commit any variant. Only the template, which holds
+# 1Password references, is tracked.
 .env
+.env.*
+!.env.template
 .claude
 .worktrees
