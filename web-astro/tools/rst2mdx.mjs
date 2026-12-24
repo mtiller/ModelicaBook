@@ -41,7 +41,7 @@ function resolveAsset(rel) {
   return null;
 }
 
-const UNDER = /^([-=^~"'`#*+.:])\1{2,}\s*$/;
+const UNDER = /^(?:([-=^~])\1+|(["'`#*+.:])\2{2,})\s*$/; // two dashes suffice under a two-letter title ("If")
 const indentOf = (l) => l.match(/^(\s*)/)[1].length;
 const slugRoute = (p) => p.replace(/\.rst$/, '').replace(/_/g, '-'); // RST path → route
 export const varName = (p) => p.split('/').pop().replace(/\.mo$/, '').replace(/[^A-Za-z0-9]/g, '_').replace(/^(\d)/, '_$1');
@@ -153,7 +153,7 @@ export function convertRst(text, { route = '', desc = '', labels = new Map() } =
     const raw = [arg, ...body].filter(Boolean);
     for (let entry of raw) {
       entry = entry.replace(/^(single|pair|triple|see|seealso|module|keyword)\s*:\s*/i, '');
-      for (const term of entry.split(/[;,]/).map((t) => t.trim()).filter(Boolean)) {
+      for (const term of entry.split(/[;,]/).map((t) => t.replace(/^\s*!\s*/, '').trim()).filter(Boolean)) {
         indexEntries.push({ term, route, anchor: currentAnchor });
       }
     }

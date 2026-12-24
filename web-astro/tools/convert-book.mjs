@@ -93,7 +93,7 @@ if (!dry) {
 
 // 3) toctree → sidebar
 const readLines = (f) => fs.readFileSync(f, 'utf8').replace(/\r\n/g, '\n').split('\n');
-const UNDER = /^([-=^~"'`#*+.:])\1{2,}\s*$/;
+const UNDER = /^(?:([-=^~])\1+|(["'`#*+.:])\2{2,})\s*$/; // two dashes suffice under a two-letter title ("If")
 // return ordered [{ heading, entries:[route...] }] for a file
 function toctrees(f) {
   const L = readLines(f); const dir = path.dirname(rel(f)); const groups = [];
