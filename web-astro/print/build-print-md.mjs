@@ -1,99 +1,106 @@
 #!/usr/bin/env node
-// MIC-84 / MIC-85 — print pipeline preprocessor: MDX chapter → print Markdown.
-//
-// PDF/eBook do NOT come from Astro (a web renderer). They come from the same
-// Markdown source via Pandoc. The only wrinkle is MDX components, which Pandoc
-// doesn't understand — so this step lowers them to their print representation:
-//
-//   <SimFigure id="FO" caption="…"/>      →  ![caption](plots/FO.svg)
-//        (the interactive island degrades to its static plot — exactly right for
-//         print; the static plot was always the base case)
-//   <Code code={body(firstOrder)} …/>     →  ```modelica … ```  (inlined from the
-//        actual .mo file, so print stays sourced from the single source of truth)
-//   {/* #id */} heading labels            →  Pandoc `{#id}` header attributes
-//   :::note[Title] … :::                  →  Pandoc fenced div ::: {.note} …
-//   import/export lines                    →  stripped
-//
-// Output feeds Pandoc (see print/README.md) for PDF (LaTeX/Typst) and EPUB.
-// Cross-references keep their `#id` targets; final numbered/titled ref text in
-// print is produced by pandoc-crossref (see README) — the web build uses the
-// remark-xref plugin.
-
 import fs from 'node:fs';
 import path from 'node:path';
 
-const inFile = process.argv[2];
-const outFile = process.argv[3];
-if (!inFile) {
-  console.error('usage: build-print-md.mjs <chapter.mdx> [out.md]');
-  process.exit(1);
+const docs = 'src/content/docs';
+const routeId = route => route.replaceAll('/', '--');
+let listings = 0;
+let plots = 0;
+let pages = 0;
+
+// The RST converter currently passes simple tables through as prose.
+function lowerTables(block) {
+  const border = '=+(?: +={2,})+';
+  const table = new RegExp(`^(${border}) *\\n([^\\n]+)\\n(?:${border}|-+(?: +-+)+) *\\n([\\s\\S]*?)^${border} *$`, 'gm');
+  return block.replace(table, (_whole, rule, header, rows) => {
+    const columns = rule.match(/=+/g).length;
+    const cells = [header, ...rows.trimEnd().split('\n').filter(line => !/^-+(?: +-+)+ *$/.test(line))].map(line => line.trim().split(/ {2,}/));
+    if (cells.some(row => row.length !== columns)) return _whole;
+    cells.splice(1, 0, Array(columns).fill('---'));
+    return cells.map(row => '| ' + row.map(cell => cell.replaceAll('|', '\\|')).join(' | ') + ' |').join('\n');
+  });
 }
-const srcDir = path.dirname(path.resolve(inFile));
-let text = fs.readFileSync(inFile, 'utf-8');
 
-// --- frontmatter: keep the title as an H1, drop the rest ---
-let title = '';
-text = text.replace(/^---\n([\s\S]*?)\n---\n/, (_m, fm) => {
-  const t = fm.match(/^title:\s*(.+)$/m);
-  title = t ? t[1].trim() : '';
-  return '';
-});
+function lower(file, route, level) {
+  pages++;
+  let text = fs.readFileSync(file, 'utf8');
+  const header = text.match(/^---\n([\s\S]*?)\n---\n/);
+  const title = header?.[1].match(/^title: (.+)$/m)?.[1];
+  if (!title) throw new Error(`Missing title in ${file}`);
+  text = text.slice(header[0].length);
+  const imports = new Map();
+  // Consume the generated MDX prelude before touching document blocks.
+  for (;;) {
+    text = text.trimStart();
+    const declaration = text.match(/^(?:import .*|export const body = .*|export const lines = [\s\S]*?\n};)\n/);
+    if (!declaration) break;
+    const raw = declaration[0].match(/^import (\w+) from '([^']+)\?raw';/);
+    if (raw) imports.set(raw[1], path.resolve(path.dirname(file), raw[2]));
+    text = text.slice(declaration[0].length);
+  }
 
-// --- collect `import VAR from 'PATH?raw'` → resolve raw file contents ---
-const rawImports = {};
-text = text.replace(/^import\s+(\w+)\s+from\s+'([^']+?)\?raw';\s*$/gm, (_m, v, p) => {
-  const abs = path.resolve(srcDir, p);
-  rawImports[v] = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf-8') : '';
-  return '';
-});
-// drop any other import / export lines
-text = text.replace(/^(import|export)\s.*$/gm, '');
-
-// `body(x)` mirror of the MDX helper: drop first line, trim end
-const body = (s) => s.split('\n').slice(1).join('\n').trimEnd();
-
-// --- <Code code={body(VAR)} ... title="T" /> → fenced modelica block ---
-text = text.replace(
-  /<Code\s+code=\{body\((\w+)\)\}[^>]*?(?:title="([^"]*)")?[^>]*\/>/g,
-  (_m, v, t) => {
-    const code = body(rawImports[v] ?? '');
-    const header = t ? `**${t}**\n\n` : '';
-    return `${header}\`\`\`modelica\n${code}\n\`\`\``;
-  },
-);
-
-// --- <SimFigure id="X" ... caption="Y" /> → static image (print form) ---
-// Number figures and record id→"Figure N" so cross-references resolve (parity
-// with the web remark-xref plugin). Image path is relative to the web-astro root
-// (pandoc is run from there; resource-path in the defaults covers it).
-const labels = {};
-let figNo = 0;
-text = text.replace(/<SimFigure\s+([^>]*)\/>/g, (_m, attrs) => {
-  const id = (attrs.match(/id="([^"]+)"/) || [])[1] || '';
-  const caption = (attrs.match(/caption="([^"]*)"/) || [])[1] || id;
-  figNo += 1;
-  if (id) labels[id] = `Figure ${figNo}`;
-  return `![Figure ${figNo}. ${caption}](public/plots/${id}.svg){#${id}}`;
-});
-
-// --- heading labels {/* #id */} → Pandoc header attribute {#id} ---
-text = text.replace(/^(#{1,6}\s+.*?)\s*\{\/\*\s*#([\w-]+)\s*\*\/\}\s*$/gm, '$1 {#$2}');
-// record heading id→title for :ref:-style resolution
-for (const m of text.matchAll(/^#{1,6}\s+(.*?)\s*\{#([\w-]+)\}\s*$/gm)) {
-  labels[m[2]] = m[1].trim();
+  // Preserve fenced examples verbatim.
+  const blocks = text.split(/(^```[^\n]*\n[\s\S]*?^```[ \t]*$)/m);
+  const unnumbered = route.startsWith('front/') || route === 'genindex';
+  const body = blocks.map((block, index) => {
+    if (index % 2) return block;
+    return lowerTables(block)
+      .replace(/^<Code code=\{(body|lines)\((\w+)(?:, '([^']*)')?\)\}([^\n]*)\/>$/gm,
+        (_tag, helper, variable, spec, attrs) => {
+          const source = fs.readFileSync(imports.get(variable), 'utf8').split('\n');
+          const selected = helper === 'body' ? source.slice(1) : spec.split(',').flatMap(part => {
+            const range = part.trim().match(/^(\d+)(?:-(\d*))?$/);
+            if (!range) throw new Error(`Unsupported line selection "${spec}" in ${file}`);
+            const start = Number(range[1]);
+            const end = range[2] === '' ? source.length : Number(range[2] ?? start);
+            return source.slice(start - 1, end);
+          });
+          const caption = attrs.match(/title="([^"]*)"/)?.[1];
+          listings++;
+          return `${caption ? `**${caption}**\n\n` : ''}` + '```modelica\n' +
+            selected.join('\n').trimEnd() + '\n```';
+        })
+      .replace(/^<SimFigure id="([^"]+)"([^\n]*)\/>$/gm, (_tag, id, attrs) => {
+        plots++;
+        const caption = attrs.match(/caption="([^"]*)"/)?.[1] || id;
+        return `![${caption}](public/plots/${id}.svg){#${routeId(route)}--${id}}`;
+      })
+      .replace(/^(#+) (.*?)(?:\s+\{\/\* #([\w-]+) \*\/\})?$/gm,
+        (_line, hashes, heading, id) => {
+          const attrs = [id && `#${routeId(route)}--${id}`, unnumbered && '.unnumbered'].filter(Boolean);
+          const label = route === 'genindex' && heading === '#' ? 'Symbols' : heading;
+          return `${'#'.repeat(level + hashes.length - 1)} ${label}${attrs.length ? ` {${attrs.join(' ')}}` : ''}`;
+        })
+      .replace(/\]\(\/(figures|plots)\//g, '](public/$1/')
+      .replace(/^:::(\w+)(?:\[(.*)\])?[ \t]*$/gm,
+        (_line, kind, caption) => `:::: {.${kind}}\n${caption ? `**${caption}**\n` : ''}`)
+      .replace(/^:::[ \t]*$/gm, '::::')
+      .replace(/(!?)\[([^\]\n]*)\]\((#[\w-]+)\)/g, (_link, image, label, target) =>
+        `${image}[${label}](#${routeId(route)}--${target.slice(1)})`);
+  }).join('');
+  return `${'#'.repeat(level)} ${title} {#${routeId(route)}${unnumbered ? ' .unnumbered' : ''}}\n\n${body.trim()}\n\n`;
 }
-// resolve empty-text refs [](#id) → [title|"Figure N"](#id)
-text = text.replace(/\[\]\(#([\w-]+)\)/g, (_m, id) => `[${labels[id] || id}](#${id})`);
 
-// --- Starlight aside :::note[Title] ... ::: → Pandoc fenced div ---
-text = text.replace(/^:::(\w+)(?:\[([^\]]*)\])?\s*$/gm, (_m, kind, ttl) =>
-  `::: {.${kind}}\n${ttl ? `**${ttl}**\n` : ''}`);
-// closing ::: already valid Pandoc fenced-div syntax
+function firstLeaf(item) {
+  return item.slug ?? firstLeaf(item.items[0]);
+}
 
-const out = `${title ? `# ${title}\n\n` : ''}${text.replace(/\n{3,}/g, '\n\n').trim()}\n`;
-if (outFile) {
-  fs.writeFileSync(outFile, out);
-  console.log(`wrote ${outFile} (${out.length} bytes)`);
+const [input, output] = process.argv.slice(2);
+if (!input || !output) throw new Error('Usage: node print/build-print-md.mjs <book|chapter.mdx> <out.md>');
+
+let book;
+if (input === 'book') {
+  const sidebar = JSON.parse(fs.readFileSync('tools/sidebar.gen.json', 'utf8'));
+  // The sidebar parser also sees the commented Advanced and conditional TODO toctrees.
+  book = sidebar.flatMap(group => group.items).filter(item => !['advanced', 'todo'].includes(item.slug)).map(item => {
+    if (item.slug) return lower(`${docs}/${item.slug}.mdx`, item.slug, 1);
+    const route = path.posix.dirname(firstLeaf(item));
+    return lower(`${docs}/${route}.mdx`, route, 1) +
+      item.items.map(child => lower(`${docs}/${child.slug}.mdx`, child.slug, 2)).join('');
+  }).join('');
 } else {
-  process.stdout.write(out);
+  book = lower(input, path.basename(input, '.mdx'), 1);
 }
+
+fs.writeFileSync(output, book);
+console.error(`Lowered ${pages} pages, ${listings} source listings and ${plots} simulation figures`);

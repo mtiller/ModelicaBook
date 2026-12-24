@@ -1,70 +1,48 @@
-# Print pipeline — PDF & eBook (MIC-85)
+# Whole-book print spike (MIC-85)
 
-**PDF and eBook export are fully supported.** They do not come from Astro (a web
-renderer) — they come from the same Markdown source via **Pandoc**. This mirrors
-today's setup, where print is *also* a separate pipeline (Sphinx → LaTeX, whose
-Makefile literally calls itself a "horrible LaTeX hack"). Splitting it out —
-Astro for web, Pandoc for print, one Markdown source — removes that coupling.
+The English book builds from generated MDX with Pandoc 3.15 and Typst 0.14.2.
+Use the generated sidebar for reading order. The print build includes chapter
+overview pages and skips the commented Advanced Topics and conditional TODO
+pages that currently leak into the sidebar.
 
-## The pipeline
+From `web-astro`, with the official Pandoc and Typst binaries on PATH:
 
-```
-MDX chapter ──build-print-md.mjs──▶ print Markdown ──Pandoc──▶ PDF / EPUB
-```
-
-### Step 1 — lower MDX to print Markdown (no external deps; runs today)
-
-```bash
-node print/build-print-md.mjs src/content/docs/first-order.mdx print/first-order.print.md
+```sh
+npm install --no-package-lock
+npm run print
+pandoc --defaults print/pandoc-defaults.yaml -V papersize=a4 \
+  -o dist/print/ModelicaByExample-a4.pdf dist/print/book.md
+java -jar /path/to/epubcheck.jar dist/print/ModelicaByExample.epub
 ```
 
-MDX components are lowered to their print representation:
+The command generates `dist/print/book.md`, the Letter PDF and EPUB 3.
+`PAPER=a4 npm run print` selects A4 instead of Letter for the default PDF filename.
+The Lua filter resolves links and audits missing resources. It prints unresolved
+references and preserves their display text in the output. Pandoc-crossref is
+unnecessary for this implementation.
 
-| MDX in the web build | Print Markdown |
-|---|---|
-| `<SimFigure id="FO" caption="…"/>` | `![…](../public/plots/FO.svg)` — the interactive island degrades to its **static plot**, which was always the base case. Exactly what you want on paper. |
-| `<Code code={body(firstOrder)} …/>` | ` ```modelica … ``` ` inlined from the real `.mo` file (single source of truth) |
-| `{/* #id */}` heading label | Pandoc `{#id}` header attribute |
-| `:::note[…]` aside | Pandoc `::: {.note}` fenced div |
+To reproduce the Chinese font check with Noto Serif CJK SC available to Typst:
 
-Verified on `first-order.mdx`: 4 figures → static images, 5 code blocks inlined,
-heading anchors preserved, zero leftover MDX. Output: `print/first-order.print.md`.
-
-### Step 2 — Pandoc → PDF / EPUB (needs Pandoc installed)
-
-```bash
-# PDF (Typst engine — fast, no TeX install needed; or use xelatex)
-pandoc --defaults print/pandoc-defaults.yaml -o ModelicaByExample.pdf print/*.print.md
-
-# EPUB
-pandoc --defaults print/pandoc-defaults.yaml -t epub3 -o ModelicaByExample.epub print/*.print.md
+```sh
+npm run convert
+mkdir -p dist/print
+node print/build-print-md.mjs src/content/docs/cn/front/preface.mdx dist/print/preface-zh.md
+pandoc --defaults print/pandoc-defaults.yaml -M lang=zh -V lang=zh \
+  -V mainfont='Noto Serif CJK SC' -o dist/print/preface-zh.pdf dist/print/preface-zh.md
 ```
 
-Install (a print-side dependency, as xelatex is today):
-`brew install pandoc pandoc-crossref typst` or `apt-get install pandoc`.
+## Replacement gaps
 
-## Feature coverage
-
-| Need | Pandoc mechanism | Status |
-|---|---|---|
-| Math | `tex_math_dollars` (native) | ✅ |
-| Code blocks | fenced code (native) | ✅ |
-| Figures + numbering | `implicit_figures` + pandoc-crossref | ✅ |
-| Section numbering | `number-sections` (native) | ✅ |
-| Cross-references ("Figure 3", "Section 2.1") | `pandoc-crossref` filter | ✅ (see note) |
-| ToC | `toc` (native) | ✅ |
-| EPUB / MOBI | `-t epub3` (native); MOBI via Calibre `ebook-convert` | ✅ |
-| PDF | Typst or xelatex engine | ✅ |
-
-**Cross-reference note:** the web build resolves `:ref:` via the `remark-xref`
-plugin; print resolves the same `#id` targets via pandoc-crossref. For identical
-numbering across web and print, the converter should emit crossref-style refs
-(`[@fig:FO]`) or a shared pass should feed both — a small consolidation, not a
-blocker.
-
-## Not yet run here
-
-Pandoc/Typst aren't installed in this scaffold environment, so Step 2 hasn't been
-executed (Step 1 has, and its output is real). The commands above are the
-production invocation — the same class of "requires a print toolchain installed"
-as the current xelatex build.
+- Restore page-title and figure labels upstream, and reconcile misspelled
+  targets. The build reports 69 unresolved link occurrences, including index
+  links. Generated simulation captions fall back to case IDs.
+- Compare source fidelity. The converter drops raw and print-only material,
+  including the legacy page-numbering instructions and the HTML iframe in
+  Pendulums. The dedication photo survives via the alternate image branch.
+  The print pass expands comma-separated source ranges but does not carry
+  over listing line emphasis.
+- Review print layout. The generated title and contents share the first page,
+  page numbers run continuously in Arabic, and the index uses linked
+  occurrence numbers instead of PDF page numbers. The default Typst layout
+  also leaves substantial whitespace around some figures and long listings.
+  The EPUB has a text title page.

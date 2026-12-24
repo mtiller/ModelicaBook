@@ -14,7 +14,8 @@
     "preview": "astro preview",
     "stage:wasm": "node tools/stage-wasm.mjs",
     "deploy:preview": "npm run build && npm run stage:wasm && npx wrangler deploy --config wrangler.preview.jsonc",
-    "check:dist": "node tools/check-dist.mjs"
+    "check:dist": "node tools/check-dist.mjs",
+    "print": "node tools/convert-book.mjs && sh print/build-book.sh"
   },
   "dependencies": {
     "@astrojs/starlight": "^0.41.2",
