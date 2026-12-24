@@ -2,7 +2,7 @@
   "name": "web-astro",
   "version": "0.1.0",
   "private": true,
-  "description": "MyST/Astro bake-off \u2014 Astro + Starlight rendering of Modelica by Example (MIC-84)",
+  "description": "MyST/Astro bake-off — Astro + Starlight rendering of Modelica by Example (MIC-84)",
   "type": "module",
   "scripts": {
     "convert": "node tools/convert-book.mjs && node tools/build-locales.mjs",
@@ -13,7 +13,8 @@
     "build": "astro build",
     "preview": "astro preview",
     "stage:wasm": "node tools/stage-wasm.mjs",
-    "deploy:preview": "npm run build && npm run stage:wasm && npx wrangler deploy --config wrangler.preview.jsonc"
+    "deploy:preview": "npm run build && npm run stage:wasm && npx wrangler deploy --config wrangler.preview.jsonc",
+    "print": "node tools/convert-book.mjs && sh print/build-book.sh"
   },
   "dependencies": {
     "@astrojs/starlight": "^0.41.2",
