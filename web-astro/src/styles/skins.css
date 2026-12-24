@@ -144,3 +144,12 @@
 /* The canvas is positioned in script onto the static plot's own box, so the two
    occupy exactly the same place and swapping them reflows nothing. */
 .mbe-figure__plot { position: relative; }
+
+/* Beside the plot the parameter column is too narrow for a component path and a
+   number box on one line, so the name takes its own row, above slider and box.
+   Once the figure stacks there is room for both and the rules above apply. */
+@container (min-width: 520.02px) {
+  .mbe-param__label { grid-column: 1 / -1; flex-wrap: wrap; column-gap: 6px; row-gap: 0; overflow-wrap: anywhere; }
+  .mbe-param__slider { grid-column: 1; grid-row: 2; }
+  .mbe-param__input { grid-column: 2; grid-row: 2; width: 6em; }
+}

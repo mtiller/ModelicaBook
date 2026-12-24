@@ -80,7 +80,8 @@ const showInteractive = interactive && !!c && editable.length > 0;
                 <div class="mbe-figure__param">
                   <label class="mbe-param__label" for={`p-${id}-${p.key}`} title={p.description || p.label}>
                     {p.label}
-                    {p.unit && <span class="mbe-param__unit">{p.displayUnit || p.unit}</span>}
+                    {/* The value is in `unit`; `displayUnit` would mislabel it (278.15 degC). */}
+                    {p.unit && <span class="mbe-param__unit">{p.unit}</span>}
                   </label>
                   <input
                     class="mbe-param__input"
