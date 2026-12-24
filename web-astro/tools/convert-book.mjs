@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
-import { convertRst, scanLabels } from './rst2mdx.mjs';
+import { convertRst, scanBookLabels } from './rst2mdx.mjs';
 
 const SRC = '../text/source';
 const DOCS = 'src/content/docs';
@@ -23,15 +23,7 @@ const all = execSync(`find ${SRC} -name '*.rst'`, { encoding: 'utf8' }).trim().s
 const isIndexRoot = (f) => rel(f) === 'index.rst';
 
 // 1) global label map + page titles
-const labels = new Map();
-const titleByRoute = new Map();
-for (const f of all) {
-  const txt = fs.readFileSync(f, 'utf8');
-  const { pageTitle, labels: ls } = scanLabels(txt);
-  const route = routeOf(f);
-  if (pageTitle) titleByRoute.set(route, pageTitle);
-  for (const l of ls) if (!labels.has(l.label)) labels.set(l.label, { route, anchor: l.anchor, title: l.title || pageTitle });
-}
+const { labels, titleByRoute } = scanBookLabels(all, routeOf);
 
 // 2) convert every page
 let converted = 0, warned = 0; const warnAgg = {};

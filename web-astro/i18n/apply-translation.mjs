@@ -5,7 +5,7 @@
 // through untouched. In production po4a orchestrates this; this script sidesteps
 // po4a's MDX-parsing wrinkles for a reliable, viewable demo build.
 //
-// Usage: apply-translation.mjs <english.mdx> <lang.po> <out.mdx>
+// Usage: apply-translation.mjs <english.mdx> <lang.po> <out.mdx> [route labelIndex]
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -43,16 +43,34 @@ function parsePo(text) {
   return map;
 }
 
-const [, , mdxFile, poFile, outFile] = process.argv;
+const [, , mdxFile, poFile, outFile, route, labelIndex] = process.argv;
 if (!mdxFile || !poFile || !outFile) {
   console.error('usage: apply-translation.mjs <english.mdx> <lang.po> <out.mdx>');
   process.exit(1);
 }
 const rawMap = parsePo(fs.readFileSync(poFile, 'utf-8'));
+const labels = new Map(labelIndex ? JSON.parse(labelIndex) : []);
+// Migrated gettext references only carry a label. Resolve the destination in
+// translated values while retaining the original catalog keys for matching.
+function resolveRefs(value, caseOnly = false) {
+  return value.replace(/\[([^\]\n]*)\]\(#([\w-]+)\)/g, (link, text, label) => {
+    const target = labels.get(label.toLowerCase());
+    if (!target || (caseOnly && label === target.anchor)) return link;
+    const prefix = target.route === route ? '' : `/${target.route}/`;
+    return `[${text || target.title || label}](${prefix}#${target.anchor})`;
+  });
+}
 // Normalize whitespace (MDX prose is hard-wrapped; .po msgids are single-line).
 const norm = (s) => s.replace(/\s+/g, ' ').trim();
 const map = new Map();
-for (const [k, v] of rawMap) map.set(norm(k), v);
+for (const [k, v] of rawMap) {
+  const translated = resolveRefs(v);
+  map.set(norm(k), translated);
+  // Keep matching older catalogs when the English source now resolves a
+  // differently cased reference that previously survived as a bare fragment.
+  const corrected = resolveRefs(k, true);
+  if (corrected !== k) map.set(norm(corrected), translated);
+}
 const t = (s) => { const v = map.get(norm(s)); return v && v.trim() ? v : null; };
 // FUZZY_FALLBACK: opt-in nearest-match for prose the source paraphrased away from the catalog.
 const FUZZY = Number(process.env.FUZZY || 0); // e.g. 0.6; 0 disables
