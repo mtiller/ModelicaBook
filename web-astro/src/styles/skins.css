@@ -114,12 +114,14 @@
   background: transparent;
   border: 1px solid currentColor;
   border-radius: 3px;
-  padding: 0 0.3em;
-  opacity: 0.65;
+  padding: 0;
   line-height: 1;
 }
-.anno-toggle:hover { opacity: 1; }
-.anno-fold { cursor: pointer; }
+.anno-toggle:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.expressive-code pre[data-language="modelica"] .ec-line[hidden] { display: none; }
+@media print {
+  .anno-toggle { display: none; }
+}
 
 
 /* --- interactive figure: parameter rows -------------------------------- */
