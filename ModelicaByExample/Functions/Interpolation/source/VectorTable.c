@@ -2,6 +2,7 @@
 #define _VECTOR_TABLE_C_
 
 #include <stdlib.h>
+#include <stdint.h>
 #include "ModelicaUtilities.h"
 
 /*
